@@ -204,7 +204,8 @@ bool TeslaBLEVehicle::ems_safe_mode() const {
 }
 
 bool TeslaBLEVehicle::ems_fallback_confirmed() const {
-  return ems_safe_mode() && ems_watchdog_.confirmed(millis());
+  return ems_safe_mode() && is_connected() && vehicle_ && vehicle_->is_connected() &&
+      !key_rejected_ && !vehicle_->pending_command_count() && ems_watchdog_.confirmed(millis());
 }
 
 int TeslaBLEVehicle::ems_heartbeat_age() const {
