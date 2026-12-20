@@ -88,6 +88,24 @@ static void test_idle_lower_dc_and_unknown() {
   CHECK(!w.confirmed(3));
 }
 
+static void test_active_session_lease_loss() {
+  EmsChargeWatchdog w;
+  arm(w, 0);
+  w.observe(59000, 16, 16, true, false);
+  CHECK(!w.needs_write(59999));
+  CHECK(w.permit(59999, 16));
+  CHECK(w.needs_write(60000));
+  CHECK(!w.permit(60000, 16));
+  CHECK(w.permit(60000, 6));
+  w.mark_attempt(60000);
+  w.observe(61000, 6, 6, true, false);
+  CHECK(w.confirmed(61000));
+  CHECK(!w.needs_write(61000));
+  arm(w, 62000, 5);
+  CHECK(w.permit(92000, 16)); // recovery permits, but does not request, 16 A
+  CHECK(!w.needs_write(92000));
+}
+
 static void test_millis_rollover() {
   EmsChargeWatchdog w;
   uint32_t t = UINT32_MAX - 20000U;
@@ -101,6 +119,7 @@ int main() {
   test_recovery_and_revocation();
   test_fallback_readback_and_retry();
   test_idle_lower_dc_and_unknown();
+  test_active_session_lease_loss();
   test_millis_rollover();
   return test_summary();
 }
