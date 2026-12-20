@@ -97,6 +97,7 @@ void TeslaBLEVehicle::initialize_managers() {
   vehicle_->set_charge_state_callback([this](const CarServer_ChargeState &s) {
     last_charge_state_ = millis();
     state_manager_.update_charge_state(s);
+    observe_ems_charge_(s);
 #if __has_include(<charging_power.h>)
     state_manager_.update_charging_power(vehicle_->charging_power());
 #endif
@@ -167,6 +168,7 @@ void TeslaBLEVehicle::handle_vehicle_status(const VCSEC_VehicleStatus &s) {
 }
 
 void TeslaBLEVehicle::loop() {
+  update_ems_watchdog_();
   if (vehicle_)
     vehicle_->loop();
   if (ble_adapter_)
@@ -188,6 +190,67 @@ void TeslaBLEVehicle::loop() {
     ESP_LOGW(TAG, "GATT connection up but vehicle is disconnected - forcing reconnect");
     connection_reset_policy_.on_force_reconnect(millis());
     this->parent()->disconnect();
+  }
+}
+
+void TeslaBLEVehicle::ems_heartbeat(int32_t sequence, int amps) {
+  if (!ems_watchdog_enabled_ || !is_connected() || !vehicle_ ||
+      !vehicle_->is_connected() || key_rejected_) return;
+  ems_watchdog_.heartbeat(millis(), sequence, amps);
+}
+
+bool TeslaBLEVehicle::ems_safe_mode() const {
+  return ems_watchdog_enabled_ && !ems_watchdog_.active(millis());
+}
+
+bool TeslaBLEVehicle::ems_fallback_confirmed() const {
+  return ems_safe_mode() && ems_watchdog_.confirmed(millis());
+}
+
+int TeslaBLEVehicle::ems_heartbeat_age() const {
+  return ems_watchdog_.age_seconds(millis());
+}
+
+void TeslaBLEVehicle::observe_ems_charge_(const CarServer_ChargeState &s) {
+  if (!ems_watchdog_enabled_) return;
+  // Only actual BLE receipts, not the optimistic number state after a command.
+  const int requested = s.which_optional_charge_current_request
+      ? s.optional_charge_current_request.charge_current_request : -1;
+  const int actual = s.which_optional_charger_actual_current
+      ? s.optional_charger_actual_current.charger_actual_current : -1;
+  const bool dc = s.which_optional_fast_charger_present &&
+      s.optional_fast_charger_present.fast_charger_present;
+  ems_watchdog_.observe(millis(), requested, actual, state_manager_.is_charging(), dc);
+}
+
+void TeslaBLEVehicle::update_ems_watchdog_() {
+  if (!ems_watchdog_enabled_) return;
+  const uint32_t now = millis();
+  ems_watchdog_.expire(now);
+  if (!is_connected() || !vehicle_ || !vehicle_->is_connected() || key_rejected_) {
+    ems_watchdog_.revoke();
+    ems_watchdog_.clear_observation();
+    return;
+  }
+  // Existing library serializes commands and schedules a readback. Do not add
+  // duplicate commands behind an in-flight command (including pre-expiry writes).
+  if (vehicle_->pending_command_count()) return;
+  if (ems_watchdog_.needs_write(now)) {
+    const int limit = ems_watchdog_.cap(now);
+    ESP_LOGW(TAG, "EMS lease: reducing requested AC charge current to %d A", limit);
+    set_charging_amps(limit);
+    return;
+  }
+  // Active charging polling can otherwise be tied to the slower VCSEC update.
+  // Never wake a sleeping vehicle; only request fresh charge telemetry if needed.
+  if (ems_safe_mode() && !ems_watchdog_.confirmed(now) &&
+      vehicle_status_known_ && !was_asleep_ &&
+      now - last_vehicle_status_ <= std::max<uint32_t>(120000U, vcsec_poll_interval_ * 2) &&
+      (state_manager_.is_charging() || !last_charge_state_.has_value()) &&
+      (!ems_last_poll_.has_value() || now - *ems_last_poll_ >= 10000U)) {
+    ems_last_poll_ = now;
+    vehicle_->infotainment_poll(TeslaBLE::WakePolicy::NO_WAKE_SKIP);
+    poll_policy_.on_poll(now);
   }
 }
 
@@ -605,6 +668,10 @@ void TeslaBLEVehicle::force_update() {
 
 int TeslaBLEVehicle::set_charging_state(bool charging) {
   ESP_LOGI(TAG, "Set charging state: %s", charging ? "ON" : "OFF");
+  if (charging && ems_safe_mode()) {
+    ESP_LOGW(TAG, "EMS lease unavailable: start rejected");
+    return -1;
+  }
 
   if (!vehicle_) {
     ESP_LOGE(TAG, "Vehicle instance not available");
@@ -628,6 +695,13 @@ int TeslaBLEVehicle::set_charging_amps(int amps) {
     return 0;
   }
 
+  if (ems_watchdog_enabled_ && (!vehicle_ || !is_connected() ||
+      !vehicle_->is_connected() || key_rejected_ ||
+      !ems_watchdog_.permit(millis(), amps))) {
+    ESP_LOGW(TAG, "EMS lease: rejected charge request %d A", amps);
+    state_manager_.republish_charging_amps();
+    return -1;
+  }
   int max_amps = state_manager_.get_charging_amps_max();
   if (amps > max_amps) {
     ESP_LOGW(TAG, "Requested amps (%d) exceeds maximum (%d), clamping", amps,
@@ -636,6 +710,7 @@ int TeslaBLEVehicle::set_charging_amps(int amps) {
   }
 
   const int clamped = amps;
+  if (ems_watchdog_enabled_) ems_watchdog_.mark_attempt(millis());
   track("Set Charging Amps",
         [this, clamped](auto cb) { vehicle_->set_charging_amps(clamped, std::move(cb)); },
         [this, clamped](bool succeeded) {
@@ -967,6 +1042,9 @@ void TeslaBLEVehicle::handle_connection_established() {
 }
 
 void TeslaBLEVehicle::handle_connection_lost() {
+  ems_watchdog_.revoke();
+  ems_watchdog_.clear_observation();
+  ems_last_poll_.reset();
   vehicle_status_known_ = false;
   charge_port_known_ = false;
   probe_poll_pending_ = false;
