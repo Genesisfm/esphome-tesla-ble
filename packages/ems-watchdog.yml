@@ -13,6 +13,12 @@ api:
         amps: int
       then:
         - lambda: |-
+            // The sender uses UTC epoch seconds. Require synchronized HA time
+            // and reject delayed/replayed authorization before touching the lease.
+            const auto now = id(homeassistant_time).now();
+            if (!now.is_valid()) return;
+            const int64_t age = static_cast<int64_t>(now.timestamp) - sequence;
+            if (age < -2 || age > 10) return;
             id(tesla_ble_vehicle_id).ems_heartbeat(sequence, amps);
 
 wifi:
