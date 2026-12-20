@@ -1,0 +1,40 @@
+# Opt-in overlay for the Genesisfm EMS. Include only after the EMS sender
+# has been configured; until then the vehicle is limited to 6 A locally.
+tesla_ble_vehicle:
+  id: tesla_ble_vehicle_id
+  ems_watchdog: true
+
+api:
+  reboot_timeout: 0s
+  actions:
+    - action: ems_heartbeat
+      variables:
+        sequence: int
+        amps: int
+      then:
+        - lambda: |-
+            id(tesla_ble_vehicle_id).ems_heartbeat(sequence, amps);
+
+wifi:
+  reboot_timeout: 0s
+
+binary_sensor:
+  - platform: template
+    name: "EMS Safe Mode"
+    entity_category: diagnostic
+    lambda: return id(tesla_ble_vehicle_id).ems_safe_mode();
+  - platform: template
+    name: "EMS Fallback Confirmed"
+    entity_category: diagnostic
+    lambda: return id(tesla_ble_vehicle_id).ems_fallback_confirmed();
+
+sensor:
+  - platform: template
+    name: "EMS Heartbeat Age"
+    entity_category: diagnostic
+    unit_of_measurement: "s"
+    accuracy_decimals: 0
+    update_interval: 5s
+    lambda: |-
+      const int age = id(tesla_ble_vehicle_id).ems_heartbeat_age();
+      return age >= 0 ? static_cast<float>(age) : NAN;
