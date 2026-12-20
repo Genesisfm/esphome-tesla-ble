@@ -22,6 +22,7 @@
 
 #include "ble_adapter_impl.h"
 #include "connection_reset_policy.h"
+#include "ems_charge_watchdog.h"
 #include "seat_climate_policy.h"
 #include "storage_adapter_impl.h"
 #include <polling_policy.h>
@@ -77,6 +78,11 @@ public:
     void set_vin(const char *vin);
     void set_role(const std::string &role);
     void set_charging_amps_max(int amps_max);
+    void set_ems_watchdog(bool enabled) { ems_watchdog_enabled_ = enabled; }
+    void ems_heartbeat(int32_t sequence, int amps);
+    bool ems_safe_mode() const;
+    bool ems_fallback_confirmed() const;
+    int ems_heartbeat_age() const;
     
     // Polling interval setters
     void set_vcsec_poll_interval(uint32_t interval_ms);
@@ -231,6 +237,13 @@ private:
     uint16_t write_handle_{0};
 
     std::string last_rx_hex_;
+
+    // EMS authorization and telemetry are RAM-only. Neither survives reboot.
+    bool ems_watchdog_enabled_{false};
+    EmsChargeWatchdog ems_watchdog_;
+    std::optional<uint32_t> ems_last_poll_;
+    void update_ems_watchdog_();
+    void observe_ems_charge_(const CarServer_ChargeState &state);
 
     // Fallback until the vehicle reports its maximum.
     int configured_charging_amps_max_{DEFAULT_CHARGING_AMPS_MAX};
