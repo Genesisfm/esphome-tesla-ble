@@ -327,6 +327,7 @@ CONFIG_SCHEMA = (
         {
             cv.GenerateID(CONF_ID): cv.declare_id(TeslaBLEVehicle),
             cv.Required(CONF_VIN): cv.string,
+            cv.Optional("ems_watchdog", default=False): cv.boolean,
             cv.Optional(CONF_CHARGING_AMPS_MAX, default=DEFAULT_CHARGING_AMPS_MAX): cv.int_range(min=1, max=48),
             # C++ start_pairing() maps these roles to Keys_Role_* enums.
             cv.Optional("charger_power"): sensor.sensor_schema(),
@@ -512,6 +513,7 @@ async def to_code(config):
         esp32.require_mbedtls_tls()
 
     cg.add(var.set_vin(config[CONF_VIN]))
+    cg.add(var.set_ems_watchdog(config["ems_watchdog"]))
     
     role = config[CONF_ROLE]
     charging_amps_max = config[CONF_CHARGING_AMPS_MAX]
